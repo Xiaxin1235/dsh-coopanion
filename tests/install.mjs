@@ -62,6 +62,9 @@ async function openPetSettings(page, chinese = true) {
   await account.or(direct).first().waitFor();
   const accountMenu = await account.isVisible();
   const launcher = accountMenu ? account : direct;
+  const settingsClosed = async () => accountMenu
+    ? await page.getByRole('dialog').count() === 0
+    : await launcher.getAttribute('aria-expanded') === 'false';
   const section = page.getByRole('button', { name: chinese ? '桌宠' : 'Desktop pet', exact: true });
   for (let attempt = 0; attempt < 2; attempt++) {
     await launcher.click();
@@ -73,13 +76,12 @@ async function openPetSettings(page, chinese = true) {
       await section.click();
       await page.getByTestId('pet-status').filter({ hasNotText: /正在连接|Connecting/ }).waitFor({ timeout: 5000 });
       await page.locator('#coopanion-size:enabled').waitFor({ timeout: 5000 });
-      return;
+      return settingsClosed;
     } catch (error) {
       // DSH closes its panel when initial session/onboarding hydration settles.
       // Reopen only if the public UI confirms it actually closed; a missing
       // plugin section or failed status/configuration load in an open panel must fail.
-      const closed = accountMenu ? await page.getByRole('dialog').count() === 0 : await launcher.getAttribute('aria-expanded') === 'false';
-      if (attempt !== 0 || !closed) throw error;
+      if (attempt !== 0 || !await settingsClosed()) throw error;
       console.log('DSH closed settings during initial onboarding; reopening the native panel.');
     }
   }
@@ -469,14 +471,25 @@ try {
   await stop(host); assert.equal(host.exitCode, 0, hostLog);
   await bootHost();
   await settings.goto(hostUrl);
-  await openPetSettings(settings);
+  const settingsClosed = await openPetSettings(settings);
   await surface.getByTestId('pet-status').filter({ hasText: '已关闭' }).waitFor();
   assert.equal(await surface.getByRole('spinbutton', { name: '角色尺寸', exact: true }).inputValue(), '180');
   assert.equal(await surface.getByRole('combobox', { name: '文字大小', exact: true }).inputValue(), '1.5', 'full Host restart preserves text scale');
   assert.equal(await surface.getByRole('combobox', { name: '自主陪伴', exact: true }).inputValue(), 'interactive', 'full Host restart preserves companionship');
   await surface.getByRole('combobox', { name: '自主陪伴', exact: true }).selectOption('off');
   await waitProfile(/companionship: off/); // Exercise recovery with autonomous activity disabled.
-  assert.equal(await surface.getByRole('switch', { name: '随 Harness 启动', exact: true }).getAttribute('aria-checked'), 'false');
+  // On a restarted 0.3 host, the initial workspace can close Settings even
+  // after the first preference has been saved. Never replay that mutation.
+  const autoStart = surface.getByRole('switch', { name: '随 Harness 启动', exact: true });
+  try {
+    await autoStart.waitFor({ timeout: 5000 });
+  } catch (error) {
+    if (error.name !== 'TimeoutError' || await surface.isVisible() || !await settingsClosed()) throw error;
+    console.log('DSH closed settings after restart. Reopening to verify the saved preferences.');
+    await openPetSettings(settings);
+  }
+  assert.equal(await surface.getByRole('combobox', { name: '自主陪伴', exact: true }).inputValue(), 'off');
+  assert.equal(await autoStart.getAttribute('aria-checked'), 'false');
   assert.equal(await surface.getByRole('switch', { name: '系统通知', exact: true }).getAttribute('aria-checked'), 'true');
   assert.equal(await surface.getByRole('switch', { name: '待处理请求补提醒', exact: true }).getAttribute('aria-checked'), 'false');
   assert.equal(await surface.getByRole('spinbutton', { name: '补提醒等待时间', exact: true }).inputValue(), '1');
