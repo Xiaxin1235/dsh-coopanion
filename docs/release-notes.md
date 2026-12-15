@@ -1,3 +1,10 @@
+# v0.6.7
+
+- 适配新模型目录接口，修复从桌宠续聊旧会话时的发送失败。继续使用会话选定的模型，重试同一条消息不会重复入队。
+- Restore chat from the pet on DSH 0.3 using the current model registry, preserving the selected model and retry identity.
+- 兼容 DeepSeek Harness 0.3.0-rc.1 和 rc.2，保留原有 0.2 系列支持。修复新版宿主单独禁用桌宠及宅邸舞台认证失败的问题。
+- Support DSH 0.3 from 0.3.0-rc.1 while keeping the existing 0.2 hosts. Use the host authentication service for the mansion stage and retain owner checks.
+
 # v0.6.6
 
 - 修复桌宠菜单和 Harness 设置页的保存问题。保存与实时更新使用宿主为当前桌宠分配的配置条目 ID，兼容自定义 ID。

@@ -198,7 +198,13 @@ export async function mountPet(ctx: Context, options: Config, bridge: PetBridge)
   ctx.inject(['connection'], child => {
     const presence = new StagePresence(away => controls.setStageAway(away));
     child.effect(() => () => presence.close());
-    for (const route of stageRoutes(child.connection, presence)) child.effect(() => child.connection.fetch.register(route));
+    // Since DSH 0.3, admit() reads the separate authentication service through
+    // the caller's Cordis context. Detect it once Connection itself is ready.
+    const mountStage = (owner: Context) => {
+      for (const route of stageRoutes(owner.connection, presence)) owner.effect(() => owner.connection.fetch.register(route));
+    };
+    if (child.get('connection.authentication')) child.inject(['connection', 'connection.authentication'], mountStage);
+    else mountStage(child);
     const dispatch = async (endpoint: string, payload: unknown, signal: AbortSignal) => {
       try {
         if (signal.aborted) throw new Error('请求已取消');

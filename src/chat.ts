@@ -36,9 +36,9 @@ export class ChatSubmission {
     const reject = (code: string): never => { throw Object.assign(new Error(code), { code }); };
     signal.throwIfAborted();
     const controller = this.ctx.get('sessionController'), query = this.ctx.get('sessionQuery');
-    if (!controller || !query) reject('coopanion/service-unavailable');
+    if (!controller || !query) return reject('coopanion/service-unavailable');
     // Re-read the exact target and persisted identity, including requests still in the inbox.
-    const observed = await query!.observeSession(SessionId(input.sessionId), { signal });
+    const observed = await query.observeSession(SessionId(input.sessionId), { signal });
     try {
       if (observed.header.id !== input.sessionId || !observed.header.cwd) reject('session/not-found');
       if (observed.header.origin === 'subagent') reject('session/subagent-owned');
@@ -50,12 +50,25 @@ export class ChatSubmission {
         if (matches.some(message => JSON.stringify(message.content) !== JSON.stringify([{ type: 'text', text: input.text }]) || !('clientTimeZone' in message.source) || message.source.clientTimeZone !== input.clientTimeZone)) reject('coopanion/request-conflict');
         return; // Surviving durable admissions include claimed and cancelled inbox entries.
       }
-      const catalog = await controller!.modelCatalog();
-      const selected = observed.projections?.values.modelSelection?.next ?? catalog.default;
-      if (!catalog.groups.some(group => group.id === selected.provider && group.models.some(model => model.id === selected.model))) reject('session/model-unavailable');
+      const choice = observed.projections?.values.modelSelection?.next;
+      if (typeof controller.modelCatalog === 'function') {
+        const catalog = await controller.modelCatalog();
+        const selected = choice ?? catalog.default;
+        if (!catalog.groups.some(group => group.id === selected.provider && group.models.some(model => model.id === selected.model))) reject('session/model-unavailable');
+      } else {
+        // DSH 0.3 moved availability checks to the LLM registry. An explicit
+        // session selection must never silently fall back to a different model.
+        const llm = this.ctx.get('llm') as { isModelInCatalog?(provider: string, model: string): Promise<boolean> } | undefined;
+        const defaults = this.ctx.get('agentDefaultModel') as { currentSelection(): { provider: string; model: string } } | undefined;
+        const selected = choice ?? defaults?.currentSelection();
+        if (!llm?.isModelInCatalog) return reject('coopanion/service-unavailable');
+        if (!selected?.provider || !selected.model) return reject('session/model-unavailable');
+        const available = await llm.isModelInCatalog(selected.provider, selected.model).catch(() => false);
+        if (!available) reject('session/model-unavailable');
+      }
     } finally { observed[Symbol.dispose](); }
     signal.throwIfAborted();
-    const receipt = await controller!.prompt({ sessionId: SessionId(input.sessionId), requestId: input.requestId as SessionPromptRequest['requestId'], mode: 'queue', content: [{ type: 'text', text: input.text }], clientTimeZone: input.clientTimeZone }, signal);
+    const receipt = await controller.prompt({ sessionId: SessionId(input.sessionId), requestId: input.requestId as SessionPromptRequest['requestId'], mode: 'queue', content: [{ type: 'text', text: input.text }], clientTimeZone: input.clientTimeZone }, signal);
     if (receipt.accepted !== true) reject('coopanion/no-receipt');
     // The controller stops observing cancellation once admission starts. Never convert an accepted prompt to cancelled.
   }

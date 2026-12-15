@@ -25,7 +25,7 @@ Host 返回同一完整 `sessionId` 和 `requestId`：
 
 1. 通过公开 `sessionQuery.observeSession` 读取目标普通会话，检查完整 header 身份和 cwd，拒绝子代理。查询缺失服务、缺失或已删除目标均反馈失败。
 2. 同一目标的准入串行执行。复核 `user/message` 和所有 `agent/inbox/spliced.inserted` 中客户端 `source.rpcId` 对应的文本及时区；完全相同返回接受，不再写入，身份冲突返回 `coopanion/request-conflict`。检查包括已经领取或取消的收件记录；重试不会复活用户另行取消的队列消息。
-3. 新请求核对公开模型投影 `modelSelection.next`（未选择时使用公开模型目录的默认项）是否仍在可路由目录。没有可用模型明确返回 `session/model-unavailable`，不为会话替换模型。
+3. 新请求核对公开模型投影 `modelSelection.next`（未选择时使用宿主的默认项）是否仍在可路由目录。没有可用模型明确返回 `session/model-unavailable`，不为会话替换模型。0.2 使用 sessionController.modelCatalog，0.3 通过 agentDefaultModel.currentSelection 和 llm.isModelInCatalog 完成同一检查。
 4. 调用公开 `sessionController.prompt`，固定 `mode: queue`、准确文本和时区。由控制器恢复冷会话及其正式 preset、模型、工具和权限；不创建替代会话、不使用已有 Agent 的直接 `followup()` 作为回退。
 5. 保留控制器错误码，包括占用、权限限制、缺失会话与暂时不能接收。其他失败使用明确的不可用反馈。取消在准入前生效；宿主控制器在 `prompt` 开始之后不再观察 caller signal，已接受消息仍报告接受，后续取消任务由 Harness 负责。
 

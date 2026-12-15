@@ -2,18 +2,39 @@ import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
+// 0.3 moved SessionStore and the projection registry now depends on sessionData.
+// Use the actual published services, including on older hosts with a combined module.
+export async function mountSessionServices(ctx, load) {
+  const session = await load('dsh-session');
+  if (session.SessionStore) ctx.plugin(session.SessionStore);
+  else {
+    ctx.plugin((await load('dsh-session-data-persisted')).PersistedSessionDataService);
+    ctx.plugin((await load('dsh-session-store')).SessionStore);
+  }
+  ctx.plugin((await load('dsh-session-projection')).SessionProjectionRegistry);
+  ctx.plugin((await load('dsh-user-questions')).UserQuestionService);
+  ctx.plugin((await load('dsh-user-approval')).ApprovalService, { policy: 'ask' });
+  await ctx.fiber.await();
+}
+
+export async function createTestSession(ctx, id, meta = {}) {
+  if (ctx.sessions.create) return ctx.sessions.create(id, { meta });
+  const data = await ctx.get('sessionData').create(id, meta);
+  const session = ctx.sessions.prepare(data, { mode: 'create' });
+  const detach = ctx.sessions.enter(session);
+  ctx.effect(() => async () => { detach(); await data.close(); });
+  ctx.sessions.announce(session);
+  return session;
+}
+
 /** Installed plugin + published services; native visibility and human answers are controlled boundaries. */
 export async function verifyInstalledServices({ modules, plugin }) {
   const load = name => import(pathToFileURL(join(modules, '@deepseek-ai', name, 'lib/index.js')).href);
-  const [{ Context }, { SessionStore }, { SessionProjectionRegistry }, { UserQuestionService }, { ApprovalService }, { mountPet, Config }] = await Promise.all([
-    load('cordis'), load('dsh-session'), load('dsh-session-projection'), load('dsh-user-questions'), load('dsh-user-approval'),
-    import(pathToFileURL(join(plugin, 'dist/index.js')).href),
-  ]);
+  const { Context } = await load('cordis');
+  const { mountPet, Config } = await import(pathToFileURL(join(plugin, 'dist/index.js')).href);
   const ctx = new Context();
-  // Load services as a real host does; DSH 0.2.2 runs their async start-up (projection registration) only as plugins.
-  ctx.plugin(SessionProjectionRegistry); ctx.plugin(SessionStore); ctx.plugin(UserQuestionService); ctx.plugin(ApprovalService, { policy: 'ask' });
-  await ctx.fiber.await();
-  const session = ctx.sessions.create('installed-service-source');
+  await mountSessionServices(ctx, load);
+  const session = await createTestSession(ctx, 'installed-service-source');
   const agent = { id: session.id, session, ctx, status: 'idle', inbox: { nextTurn: [], nextStep: [] },
     // Admission is controlled here; answer() creates the actual public reply message.
     steer: message => session.append('user/message', message, { surfaceOp: 'append' }),

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createTestSession, mountSessionServices } from './helpers/installed-services.mjs';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,19 +14,15 @@ for (const name of ['dsh', 'dsh-session', 'dsh-user-approval', 'dsh-user-questio
   const pkg = JSON.parse(await readFile(join(modules, '@deepseek-ai', name, 'package.json'), 'utf8'));
   assert.equal(pkg.version, values.version, `${name} version`);
 }
-const [{ Context }, { SessionStore }, { SessionProjectionRegistry }, { UserQuestionService }, { ApprovalService }] = await Promise.all([
-  import(pathToFileURL(join(modules, '@deepseek-ai/cordis/lib/index.js')).href), load('dsh-session'), load('dsh-session-projection'), load('dsh-user-questions'), load('dsh-user-approval'),
-]);
+const { Context } = await load('cordis');
 const ctx = new Context();
-// Load services as a real host does; DSH 0.2.2 runs their async start-up (projection registration) only as plugins.
-ctx.plugin(SessionProjectionRegistry); ctx.plugin(SessionStore); ctx.plugin(UserQuestionService); ctx.plugin(ApprovalService, { policy: 'ask' });
-await ctx.fiber.await();
+await mountSessionServices(ctx, load);
 const report = { dsh: values.version, pluginVersion: JSON.parse(await readFile('package.json', 'utf8')).version,
   sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   kind: 'actual-host-contract', cases: {}, source: 'published DSH services and public projection snapshot', packages: {}, events: [] };
 for (const name of ['dsh-session', 'dsh-user-approval', 'dsh-user-questions']) report.packages[name] = createHash('sha256').update(await readFile(join(modules, '@deepseek-ai', name, 'lib/index.js'))).digest('hex');
 try {
-  const session = ctx.sessions.create('n0-question-contract');
+  const session = await createTestSession(ctx, 'n0-question-contract');
   session.append('turn/start', { turn: 1 });
   session.append('request/header', { reason: 'initial', header: { tools: [{ name: 'ask_user_question', description: 'N0 timed question', parameters: { type: 'object', properties: { timeout: { type: 'integer' } } } }] } });
   session.append('tool/call', { turn: 1, step: 1, callId: 'n0-call-complete-identity', name: 'ask_user_question', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'N0 问题' }] }) });
@@ -55,7 +52,7 @@ try {
   report.events = session.snapshotEvents();
   report.cases.stopVocabulary = true;
   for (const reason of [{ kind: 'aborted', reason: { kind: 'user' } }, { kind: 'interrupted' }, { kind: 'error', error: { code: 'UNKNOWN', message: 'N0' } }, { kind: 'max-tokens' }, { kind: 'blocked' }]) {
-    const s = ctx.sessions.create(`n0-${reason.kind}`); s.append('turn/start', { turn: 1 }); s.append('turn/end', { turn: 1, reason }); assert.deepEqual(s.snapshotEvents().at(-1).data.reason, reason);
+    const s = await createTestSession(ctx, `n0-${reason.kind}`); s.append('turn/start', { turn: 1 }); s.append('turn/end', { turn: 1, reason }); assert.deepEqual(s.snapshotEvents().at(-1).data.reason, reason);
   }
   report.status = 'pass';
 } catch (error) { report.status = 'fail'; report.error = String(error); throw error; }

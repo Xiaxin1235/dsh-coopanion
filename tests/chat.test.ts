@@ -5,7 +5,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { ChatSubmission } from '../src/chat.ts';
 import { chatRequest } from '../web/chat-contract.js';
 const request = { type: 'chat' as const, sessionId: 'cold', requestId: 'client-full-request-0001', text: 'exact\nmessage 🐳', clientTimeZone: 'Asia/Shanghai' };
-async function harness() {
+async function harness(modern = false) {
   const ctx = new Context(); const session = Session.create(SessionId('cold'), [], { id: SessionId('cold'), version: 4, createdAt: 0, isSeeded: false, cwd: '/project' });
   const prompt = vi.fn(async (input: unknown) => {
     await new Promise(r => setTimeout(r, 2));
@@ -16,7 +16,7 @@ async function harness() {
   const observe = vi.fn(async () => ({ header: session.header, events: session.snapshotEvents(), [Symbol.dispose]: vi.fn() }));
   ctx.provide('sessionQuery', { observeSession: observe });
   const catalog = vi.fn(async () => ({ default: { provider: 'test', model: 'test' }, groups: [{ id: 'test', models: [{ id: 'test' }] }] }));
-  ctx.provide('sessionController', { prompt, modelCatalog: catalog });
+  ctx.provide('sessionController', modern ? { prompt } : { prompt, modelCatalog: catalog });
   return { ctx, session, prompt, observe, catalog, chat: new ChatSubmission(ctx), send: (chat: ChatSubmission, input = request, signal = new AbortController().signal) => chat.submit(input, signal) };
 }
 it('deduplicates concurrent and claimed retries, verifies payload, and admits new identities in order', async () => {
@@ -59,6 +59,34 @@ it('rejects absent service, cancelled work, subagents, mismatched target and una
     expect(h.prompt).not.toHaveBeenCalled();
   } finally { await h.ctx.fiber.dispose(); }
   const empty = new Context(); try { expect(await new ChatSubmission(empty).submit(request, new AbortController().signal)).toMatchObject({ code: 'coopanion/service-unavailable' }); } finally { await empty.fiber.dispose(); }
+});
+it('uses the 0.3 LLM catalog, checking the exact session selection before the default and deduplicating retries', async () => {
+  const h = await harness(true);
+  try {
+    const isModelInCatalog = vi.fn(async (provider, model) => provider === 'local' && model === 'default');
+    const currentSelection = vi.fn(() => ({ provider: 'local', model: 'default' }));
+    h.ctx.provide('agentDefaultModel', { currentSelection });
+    expect(await h.send(h.chat)).toMatchObject({ code: 'coopanion/service-unavailable' });
+    h.ctx.provide('llm', { isModelInCatalog });
+    isModelInCatalog.mockRejectedValueOnce(new Error('provider not available'));
+    expect(await h.send(h.chat)).toMatchObject({ code: 'session/model-unavailable' });
+    expect(h.prompt).not.toHaveBeenCalled();
+    isModelInCatalog.mockClear();
+    const dispose = vi.fn();
+    h.observe.mockResolvedValueOnce({
+      header: h.session.header, events: [], [Symbol.dispose]: dispose,
+      projections: { values: { modelSelection: { next: { provider: 'previous', model: 'missing' } } } },
+    } as never);
+    expect(await h.send(h.chat)).toMatchObject({ code: 'session/model-unavailable' });
+    expect(isModelInCatalog).toHaveBeenCalledWith('previous', 'missing');
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(h.prompt).not.toHaveBeenCalled();
+    expect(await h.send(h.chat)).toMatchObject({ status: 'accepted' });
+    expect(isModelInCatalog).toHaveBeenLastCalledWith('local', 'default');
+    expect(await h.send(new ChatSubmission(h.ctx))).toMatchObject({ status: 'accepted' });
+    expect(h.prompt).toHaveBeenCalledOnce();
+    expect(isModelInCatalog).toHaveBeenCalledTimes(2);
+  } finally { await h.ctx.fiber.dispose(); }
 });
 it('validates wire content and never accepts missing complete request identity', () => {
   expect(chatRequest(request)).toEqual(request);
