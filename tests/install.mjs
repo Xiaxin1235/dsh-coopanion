@@ -480,19 +480,23 @@ try {
   await waitProfile(/companionship: off/); // Exercise recovery with autonomous activity disabled.
   // On a restarted 0.3 host, the initial workspace can close Settings even
   // after the first preference has been saved. Never replay that mutation.
-  const autoStart = surface.getByRole('switch', { name: '随 Harness 启动', exact: true });
+  const verifyRestartPreferences = async () => {
+    // The file can be durable before the browser receives the form subscription.
+    await settings.waitForFunction(() => document.querySelector('#coopanion-companionship')?.value === 'off', undefined, { timeout: 5000 });
+    assert.equal(await surface.getByRole('combobox', { name: '自主陪伴', exact: true }).inputValue(), 'off');
+    assert.equal(await surface.getByRole('switch', { name: '随 Harness 启动', exact: true }).getAttribute('aria-checked'), 'false');
+    assert.equal(await surface.getByRole('switch', { name: '系统通知', exact: true }).getAttribute('aria-checked'), 'true');
+    assert.equal(await surface.getByRole('switch', { name: '待处理请求补提醒', exact: true }).getAttribute('aria-checked'), 'false');
+    assert.equal(await surface.getByRole('spinbutton', { name: '补提醒等待时间', exact: true }).inputValue(), '1');
+  };
   try {
-    await autoStart.waitFor({ timeout: 5000 });
+    await verifyRestartPreferences();
   } catch (error) {
     if (error.name !== 'TimeoutError' || await surface.isVisible() || !await settingsClosed()) throw error;
     console.log('DSH closed settings after restart. Reopening to verify the saved preferences.');
     await openPetSettings(settings);
+    await verifyRestartPreferences();
   }
-  assert.equal(await surface.getByRole('combobox', { name: '自主陪伴', exact: true }).inputValue(), 'off');
-  assert.equal(await autoStart.getAttribute('aria-checked'), 'false');
-  assert.equal(await surface.getByRole('switch', { name: '系统通知', exact: true }).getAttribute('aria-checked'), 'true');
-  assert.equal(await surface.getByRole('switch', { name: '待处理请求补提醒', exact: true }).getAttribute('aria-checked'), 'false');
-  assert.equal(await surface.getByRole('spinbutton', { name: '补提醒等待时间', exact: true }).inputValue(), '1');
   await surface.getByRole('button', { name: '管理角色', exact: true }).click();
   await surface.getByTestId('pet-status').filter({ hasText: '正在显示' }).waitFor();
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
